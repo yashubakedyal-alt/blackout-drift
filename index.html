@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Blackout Drift — Memory Lane Survival</title>
+  <meta name="description" content="Memorize the lanes before the blackout hits and survive high-speed near misses." />
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-7309588600605215"
+       crossorigin="anonymous"></script>
+  <style>
+    :root{--bg:#07090f;--panel:#121726;--neon:#38bdf8;--txt:#f8fafc}
+    *{box-sizing:border-box;user-select:none;-webkit-tap-highlight-color:transparent}
+    body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:12px;overflow:hidden}
+    .top{width:100%;max-width:440px;display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:700}
+    .hud{display:flex;gap:12px;font-size:.92rem}
+    canvas{width:100%;max-width:440px;height:68vh;max-height:620px;background:#0b1020;border:1px solid #24304d;border-radius:16px;touch-action:none;will-change:transform}
+    .controls{width:100%;max-width:440px;display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+    button{padding:15px;border:1px solid #2b3a5e;border-radius:12px;font-size:1rem;font-weight:700;background:var(--panel);color:var(--txt);cursor:pointer;touch-action:manipulation}
+    button:active{background:#1e2942}
+    .overlay{position:fixed;inset:0;background:rgba(7,9,15,.84);display:flex;align-items:center;justify-content:center;padding:20px}
+    .card{background:var(--panel);border:1px solid #2b3a5e;border-radius:18px;padding:22px;max-width:360px;width:100%;text-align:center}
+    .cta{background:var(--neon);color:#041019;margin-top:12px;width:100%;border:0}
+    .muted{color:#94a3b8;font-size:.9rem}
+  </style>
+</head>
+<body>
+  <div class="top">
+    <span>BLACKOUT DRIFT</span>
+    <div class="hud">
+      <span id="score">0 (x1)</span>
+      <span id="best" class="muted">Best: 0</span>
+    </div>
+  </div>
+
+  <canvas id="c" width="440" height="620"></canvas>
+
+  <div class="controls">
+    <button id="leftBtn" type="button">← Left</button>
+    <button id="rightBtn" type="button">Right →</button>
+  </div>
+
+  <div class="overlay" id="overlay">
+    <div class="card">
+      <h1 style="margin:0 0 8px;font-size:1.5rem">Lights Out. Trust Memory.</h1>
+      <p class="muted" id="msg">Road flashes for 2s, then goes dark. Dodge blocks & stack near-miss combos.</p>
+      <button class="cta" id="startBtn" type="button">Start Run</button>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("c");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const overlay = document.getElementById("overlay");
+    const msgEl = document.getElementById("msg");
+
+    const W = canvas.width, H = canvas.height;
+    const LANES = 3, LANE_W = W / LANES, PY = H - 86;
+
+    let playerLane = 1, blocks = [], speed = 260, score = 0, combo = 1;
+    let lastHud = "";
+    let best = Number(localStorage.getItem("bd_best") || 0);
+    let running = false, blackout = false, phaseTime = 2.0, spawnTimer = 0.8;
+    let lastTime = 0, rafId = 0;
+
+    bestEl.textContent = `Best: ${best}`;
+
+    // Single reused AudioContext (fixes mobile audio lag)
+    let audioCtx = null;
+    function initAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    }
+    function beep(freq, dur = 0.05) {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.04, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start(now);
+      o.stop(now + dur);
+    }
+
+    function move(dir) {
+      if (!running) return;
+      const next = Math.max(0, Math.min(LANES - 1, playerLane + dir));
+      if (next !== playerLane) {
+        playerLane = next;
+        beep(dir < 0 ? 320 : 420, 0.04);
+      }
+    }
+
+    // Fast touch handlers (zero 300ms click delay)
+    const leftBtn = document.getElementById("leftBtn");
+    const rightBtn = document.getElementById("rightBtn");
+    leftBtn.addEventListener("pointerdown", e => { e.preventDefault(); move(-1); });
+    rightBtn.addEventListener("pointerdown", e => { e.preventDefault(); move(1); });
+
+    let touchStartX = null;
+    canvas.addEventListener("touchstart", e => { touchStartX = e.touches[0].clientX; }, { passive: true });
+    canvas.addEventListener("touchend", e => {
+      if (touchStartX === null) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      if (Math.abs(dx) > 28) move(dx < 0 ? -1 : 1);
+      touchStartX = null;
+    }, { passive: true });
+
+    window.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft" || e.key === "a") move(-1);
+      if (e.key === "ArrowRight" || e.key === "d") move(1);
+    });
+
+    function spawnBlock() {
+      const openLane = (Math.random() * LANES) | 0;
+      for (let i = 0; i < LANES; i++) {
+        if (i !== openLane && Math.random() < 0.72) {
+          blocks.push({ lane: i, y: -38, h: 34, passed: false });
+        }
+      }
+    }
+
+    function resetGame() {
+      initAudio();
+      if (rafId) cancelAnimationFrame(rafId);
+      playerLane = 1; blocks.length = 0;
+      speed = 260; score = 0; combo = 1;
+      blackout = false; phaseTime = 2.1; spawnTimer = 0.75;
+      lastHud = "0 (x1)";
+      scoreEl.textContent = lastHud;
+      running = true;
+      overlay.style.display = "none";
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    document.getElementById("startBtn").addEventListener("click", resetGame);
+
+    function loop(now) {
+      if (!running) return;
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      phaseTime -= dt;
+      if (phaseTime <= 0) {
+        blackout = !blackout;
+        phaseTime = blackout ? 1.1 : 2.1;
+        beep(blackout ? 180 : 620, 0.07);
+      }
+
+      spawnTimer -= dt;
+      if (spawnTimer <= 0) {
+        spawnBlock();
+        spawnTimer = Math.max(0.45, 0.85 - (speed - 260) / 1200);
+      }
+
+      speed = Math.min(560, speed + dt * 10);
+
+      // Background clear (fast alpha:false fill)
+      ctx.fillStyle = "#0b1020";
+      ctx.fillRect(0, 0, W, H);
+
+      // Lane dividers
+      ctx.fillStyle = blackout ? "#161d30" : "#263556";
+      for (let i = 1; i < LANES; i++) {
+        const lx = i * LANE_W - 1;
+        for (let y = 0; y < H; y += 32) {
+          ctx.fillRect(lx, y, 2, 16);
+        }
+      }
+
+      if (blackout) {
+        ctx.fillStyle = "rgba(251,113,133,0.14)";
+        ctx.fillRect(0, 0, W, 40);
+        ctx.fillStyle = "#fb7185";
+        ctx.font = "700 13px system-ui";
+        ctx.textAlign = "center";
+        ctx.fillText("BLACKOUT — USE MEMORY", W * 0.5, 25);
+      }
+
+      // Blocks update & draw
+      const step = speed * dt;
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const b = blocks[i];
+        b.y += step;
+
+        if (!blackout || b.y > PY - 125) {
+          ctx.fillStyle = "#f43f5e";
+          ctx.fillRect(b.lane * LANE_W + 14, b.y, LANE_W - 28, b.h);
+        }
+
+        if (b.lane === playerLane && b.y + b.h > PY && b.y < PY + 44) {
+          running = false;
+          beep(110, 0.22);
+          if (score > best) {
+            best = score;
+            localStorage.setItem("bd_best", String(best));
+            bestEl.textContent = `Best: ${best}`;
+          }
+          msgEl.textContent = `Run Over! Score: ${score} (Best: ${best})`;
+          overlay.style.display = "flex";
+          return;
+        }
+
+        if (!b.passed && b.y > PY + 44) {
+          b.passed = true;
+          combo = Math.abs(b.lane - playerLane) === 1 ? Math.min(5, combo + 1) : 1;
+          score += (blackout ? 2 : 1) * combo;
+          const hud = `${score} (x${combo})`;
+          if (hud !== lastHud) {
+            lastHud = hud;
+            scoreEl.textContent = hud;
+          }
+        }
+
+        if (b.y > H + 50) blocks.splice(i, 1);
+      }
+
+      // Player pod
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillRect(playerLane * LANE_W + 18, PY, LANE_W - 36, 46);
+
+      rafId = requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
