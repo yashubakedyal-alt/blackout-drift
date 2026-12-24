@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://yashubakedyal-alt.github.io/blackout-drift/sitemap.xml
